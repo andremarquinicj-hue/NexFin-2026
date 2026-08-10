@@ -1,4 +1,5 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -6,24 +7,37 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function userEmail() {
-      return request.auth.token.email;
+    function currentEmail() {
+      return signedIn() && request.auth.token.email != null
+        ? request.auth.token.email
+        : "";
     }
 
-    function isMember(hid) {
+    function isMember(householdId) {
       return signedIn() &&
-        exists(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid));
+        exists(
+          /databases/$(database)/documents/households/$(householdId)/members/$(request.auth.uid)
+        );
     }
 
-    function isOwner(hid) {
-      return isMember(hid) &&
-        get(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid)).data.role == "owner";
+    function isOwner(householdId) {
+      return isMember(householdId) &&
+        get(
+          /databases/$(database)/documents/households/$(householdId)/members/$(request.auth.uid)
+        ).data.role == "owner";
     }
 
-    function isHouseholdCreator(hid) {
+    function isCreator(householdId) {
       return signedIn() &&
-        exists(/databases/$(database)/documents/households/$(hid)) &&
-        get(/databases/$(database)/documents/households/$(hid)).data.ownerUid == request.auth.uid;
+        exists(/databases/$(database)/documents/households/$(householdId)) &&
+        get(/databases/$(database)/documents/households/$(householdId)).data.ownerUid == request.auth.uid;
+    }
+
+    function validInvite(householdId) {
+      return signedIn() &&
+        currentEmail() != "" &&
+        exists(/databases/$(database)/documents/invites/$(currentEmail())) &&
+        get(/databases/$(database)/documents/invites/$(currentEmail())).data.householdId == householdId;
     }
 
     match /users/{uid} {
@@ -32,52 +46,93 @@ service cloud.firestore {
     }
 
     match /invites/{inviteEmail} {
-      // Permite ao próprio e-mail consultar se existe convite,
-      // inclusive quando o documento ainda não existe.
-      allow get: if signedIn() && userEmail() == inviteEmail;
-
-      // Listagem não é necessária pelo app.
+      // O próprio convidado pode verificar se existe convite para seu e-mail.
+      allow get: if signedIn() && currentEmail() == inviteEmail;
       allow list: if false;
 
+      // Qualquer membro do casal pode convidar a outra pessoa.
       allow create: if signedIn()
         && request.resource.data.householdId is string
-        && isOwner(request.resource.data.householdId);
+        && isMember(request.resource.data.householdId);
 
       allow update, delete: if signedIn()
         && resource.data.householdId is string
-        && isOwner(resource.data.householdId);
+        && isMember(resource.data.householdId);
     }
 
-    match /households/{hid} {
+    match /households/{householdId} {
+      // Primeiro usuário cria o household.
       allow create: if signedIn()
         && request.resource.data.ownerUid == request.auth.uid;
 
-      allow read, update: if isMember(hid) || isHouseholdCreator(hid);
-      allow delete: if isOwner(hid);
+      // Os dois membros do casal podem ler e atualizar dados básicos da família.
+      allow read, update: if isMember(householdId) || isCreator(householdId);
+
+      // Exclusão total fica restrita ao proprietário.
+      allow delete: if isOwner(householdId);
 
       match /members/{uid} {
-        allow read: if isMember(hid) || isHouseholdCreator(hid);
+        allow read: if isMember(householdId) || isCreator(householdId);
 
-        // Bootstrap do primeiro dono:
-        // o criador do household pode criar seu próprio documento de membro.
-        // Membro convidado também pode criar o próprio documento.
+        // Bootstrap do primeiro membro (owner) ou entrada por convite.
         allow create: if signedIn()
           && request.auth.uid == uid
           && (
-            isHouseholdCreator(hid)
-            ||
-            (
-              exists(/databases/$(database)/documents/invites/$(userEmail()))
-              && get(/databases/$(database)/documents/invites/$(userEmail())).data.householdId == hid
-            )
+            isCreator(householdId)
+            || validInvite(householdId)
           );
 
-        allow update: if isOwner(hid) || (signedIn() && request.auth.uid == uid);
-        allow delete: if isOwner(hid);
+        // Cada membro pode atualizar o próprio perfil.
+        // O owner também pode atualizar o membro convidado.
+        allow update: if signedIn()
+          && (
+            request.auth.uid == uid
+            || isOwner(householdId)
+          );
+
+        allow delete: if isOwner(householdId);
       }
 
-      match /{collectionName}/{docId} {
-        allow read, create, update, delete: if isMember(hid);
+      // Todos os módulos financeiros ficam compartilhados entre os dois membros.
+      match /transactions/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /accounts/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /cards/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /salaries/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /recurringBills/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /installments/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /goals/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /budgets/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      match /transfers/{docId} {
+        allow read, create, update, delete: if isMember(householdId);
+      }
+
+      // Bloqueia coleções não previstas.
+      match /{document=**} {
+        allow read, write: if false;
       }
     }
   }

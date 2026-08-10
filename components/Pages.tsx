@@ -14,40 +14,189 @@ export function Section({title,subtitle,action,children}:{title:string;subtitle?
 export const Empty=({text}:{text:string})=><div className="empty">{text}</div>;
 const Delete=({hid,col,id}:{hid:string;col:string;id:string})=><button className="danger-link" onClick={()=>confirm("Excluir este registro?")&&deleteDoc(doc(db,"households",hid,col,id))}>Excluir</button>;
 
+
 export function Dashboard({hid,tx,accounts,cards,salaries,recurring,installments,goals,budgets}:{hid:string;tx:Transaction[];accounts:Account[];cards:Card[];salaries:Salary[];recurring:RecurringBill[];installments:Installment[];goals:Goal[];budgets:Budget[]}) {
-  const mk=monthKey(), monthly=tx.filter(x=>x.date?.startsWith(mk));
-  const income=monthly.filter(x=>x.type==="income").reduce((s,x)=>s+x.amount,0)+salaries.filter(x=>x.active).reduce((s,x)=>s+x.amount,0);
-  const expense=monthly.filter(x=>x.type==="expense").reduce((s,x)=>s+x.amount,0);
-  const balance=accounts.reduce((s,x)=>s+x.balance,0);
-  const due=recurring.filter(x=>x.active).reduce((s,x)=>s+x.amount,0)+installments.filter(x=>x.active).reduce((s,x)=>s+x.monthlyAmount,0);
-  const projected=balance+income-expense-due;
-  const latest=[...tx].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,6);
-  const goalSaved=goals.reduce((s,g)=>s+g.saved,0), goalTarget=goals.reduce((s,g)=>s+g.target,0);
-  return <Section title="Dashboard executivo" subtitle="A visão completa da saúde financeira do casal.">
-    <div className="kpi-grid">
-      <KPI icon={<Landmark/>} label="Saldo nas contas" value={brl(balance)} />
-      <KPI icon={<TrendingUp/>} label="Renda mensal" value={brl(income)} tone="green"/>
-      <KPI icon={<TrendingDown/>} label="Gastos lançados" value={brl(expense)} tone="red"/>
-      <KPI icon={<PiggyBank/>} label="Previsão pós-compromissos" value={brl(projected)} tone={projected>=0?"green":"red"}/>
-    </div>
-    <div className="dash-grid">
-      <div className="panel span2"><div className="panel-title"><h2>Fluxo do mês</h2><span>{mk}</span></div>
-        <div className="bars">
-          <Bar label="Receitas + salários" value={income} max={Math.max(income,expense+due,1)} positive/>
-          <Bar label="Despesas registradas" value={expense} max={Math.max(income,expense+due,1)}/>
-          <Bar label="Compromissos futuros" value={due} max={Math.max(income,expense+due,1)}/>
+  const now = new Date();
+  const mk = monthKey(now);
+  const monthName = now.toLocaleDateString("pt-BR",{month:"long",year:"numeric"});
+  const monthly = tx.filter(x => x.date?.startsWith(mk));
+  const extraIncome = monthly.filter(x=>x.type==="income").reduce((s,x)=>s+Number(x.amount||0),0);
+  const salaryIncome = salaries.filter(x=>x.active).reduce((s,x)=>s+Number(x.amount||0),0);
+  const income = extraIncome + salaryIncome;
+  const expense = monthly.filter(x=>x.type==="expense").reduce((s,x)=>s+Number(x.amount||0),0);
+  const balance = accounts.reduce((s,x)=>s+Number(x.balance||0),0);
+  const recurringTotal = recurring.filter(x=>x.active).reduce((s,x)=>s+Number(x.amount||0),0);
+  const installmentTotal = installments.filter(x=>x.active).reduce((s,x)=>s+Number(x.monthlyAmount||0),0);
+  const commitments = recurringTotal + installmentTotal;
+  const projected = balance + income - expense - commitments;
+  const savings = income - expense - commitments;
+  const savingsRate = income > 0 ? Math.max(-100, Math.min(100, (savings/income)*100)) : 0;
+
+  const goalSaved = goals.reduce((s,g)=>s+Number(g.saved||0),0);
+  const goalTarget = goals.reduce((s,g)=>s+Number(g.target||0),0);
+  const goalPct = goalTarget ? Math.min(100,(goalSaved/goalTarget)*100) : 0;
+
+  const cardEstimated = cards.reduce((sum,c)=>{
+    const direct = monthly.filter(t=>t.cardId===c.id && t.type==="expense").reduce((s,t)=>s+Number(t.amount||0),0);
+    const parcel = installments.filter(i=>i.cardId===c.id && i.active).reduce((s,i)=>s+Number(i.monthlyAmount||0),0);
+    return sum + direct + parcel;
+  },0);
+
+  const categoryMap = new Map<string,number>();
+  monthly.filter(t=>t.type==="expense").forEach(t=>{
+    categoryMap.set(t.category,(categoryMap.get(t.category)||0)+Number(t.amount||0));
+  });
+  const categories = Array.from(categoryMap.entries())
+    .sort((a,b)=>b[1]-a[1])
+    .slice(0,5);
+  const maxCat = Math.max(...categories.map(x=>x[1]),1);
+
+  const nextBills = recurring
+    .filter(x=>x.active)
+    .map(x=>{
+      let due = new Date(now.getFullYear(), now.getMonth(), Math.min(28, Number(x.dueDay||1)));
+      if(due.getTime() < new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime()){
+        due = new Date(now.getFullYear(), now.getMonth()+1, Math.min(28, Number(x.dueDay||1)));
+      }
+      return {...x,dueDate:due};
+    })
+    .sort((a,b)=>a.dueDate.getTime()-b.dueDate.getTime())
+    .slice(0,4);
+
+  const latest=[...tx]
+    .sort((a,b)=>(b.date||"").localeCompare(a.date||""))
+    .slice(0,6);
+
+  const accountSorted=[...accounts].sort((a,b)=>Number(b.balance||0)-Number(a.balance||0)).slice(0,4);
+
+  return <Section title="Dashboard executivo" subtitle={`Visão consolidada de ${monthName}.`}>
+    <div className="dash-hero">
+      <div>
+        <span className="eyebrow">Patrimônio disponível</span>
+        <div className="hero-value">{brl(balance)}</div>
+        <div className="hero-meta">
+          <span className={projected>=0?"positive-chip":"negative-chip"}>
+            {projected>=0?"Projeção positiva":"Atenção ao fluxo"} · {brl(projected)}
+          </span>
+          <span className="hero-note">Atualizado com os dados do casal</span>
         </div>
       </div>
-      <div className="panel"><div className="panel-title"><h2>Metas</h2><Target size={18}/></div>
-        <div className="big-number">{brl(goalSaved)}</div><p className="muted">de {brl(goalTarget)} planejados</p>
-        <div className="progress"><i style={{width:`${goalTarget?Math.min(100,goalSaved/goalTarget*100):0}%`}}/></div>
+      <div className="hero-score">
+        <span>Taxa de economia</span>
+        <strong className={savingsRate>=0?"green":"red"}>{savingsRate.toFixed(0)}%</strong>
+        <small>{savingsRate>=20?"Excelente ritmo":savingsRate>=0?"Dentro do planejado":"Gastos acima da renda"}</small>
       </div>
-      <div className="panel span2"><div className="panel-title"><h2>Últimos lançamentos</h2><ReceiptText size={18}/></div>
-        {latest.length?latest.map(x=><div className="list-row" key={x.id}><div><strong>{x.description}</strong><small>{x.category} · {x.owner} · {x.date}</small></div><b className={x.type==="income"?"green":"red"}>{x.type==="income"?"+":"-"} {brl(x.amount)}</b></div>):<Empty text="Ainda não há lançamentos."/>}
+    </div>
+
+    <div className="kpi-grid pro-kpis">
+      <KPI icon={<TrendingUp/>} label="Renda prevista" value={brl(income)} tone="green"/>
+      <KPI icon={<TrendingDown/>} label="Gastos lançados" value={brl(expense)} tone="red"/>
+      <KPI icon={<ReceiptText/>} label="Compromissos futuros" value={brl(commitments)} />
+      <KPI icon={<CreditCard/>} label="Faturas estimadas" value={brl(cardEstimated)} />
+    </div>
+
+    <div className="dashboard-pro-grid">
+      <div className="panel cashflow-card">
+        <div className="panel-title">
+          <div><h2>Fluxo financeiro</h2><span>Entradas x saídas do mês</span></div>
+          <span className="month-pill">{mk}</span>
+        </div>
+
+        <div className="cashflow-summary">
+          <div><small>Entradas</small><strong className="green">{brl(income)}</strong></div>
+          <div><small>Saídas + compromissos</small><strong>{brl(expense+commitments)}</strong></div>
+          <div><small>Resultado projetado</small><strong className={savings>=0?"green":"red"}>{brl(savings)}</strong></div>
+        </div>
+
+        <div className="finance-bars">
+          <Bar label="Renda" value={income} max={Math.max(income,expense+commitments,1)} positive/>
+          <Bar label="Despesas já lançadas" value={expense} max={Math.max(income,expense+commitments,1)}/>
+          <Bar label="Contas + parcelas futuras" value={commitments} max={Math.max(income,expense+commitments,1)}/>
+        </div>
       </div>
-      <div className="panel"><div className="panel-title"><h2>Cartões</h2><CreditCard size={18}/></div>
-        <div className="big-number">{cards.length}</div><p className="muted">cartões cadastrados</p>
-        <div className="metric-line"><span>Limite total</span><b>{brl(cards.reduce((s,c)=>s+c.limit,0))}</b></div>
+
+      <div className="panel goal-pro-card">
+        <div className="panel-title">
+          <div><h2>Metas do casal</h2><span>Patrimônio reservado para objetivos</span></div>
+          <Target size={18}/>
+        </div>
+        <div className="goal-ring">
+          <div className="goal-ring-inner">
+            <strong>{goalPct.toFixed(0)}%</strong>
+            <small>concluído</small>
+          </div>
+        </div>
+        <div className="goal-copy">
+          <strong>{brl(goalSaved)}</strong>
+          <span>de {brl(goalTarget)}</span>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">
+          <div><h2>Gastos por categoria</h2><span>Onde o dinheiro mais saiu neste mês</span></div>
+          <TrendingDown size={18}/>
+        </div>
+        <div className="category-bars">
+          {categories.length ? categories.map(([name,value])=>
+            <div className="category-row" key={name}>
+              <div><span>{name}</span><b>{brl(value)}</b></div>
+              <div className="category-track"><i style={{width:`${Math.min(100,value/maxCat*100)}%`}}/></div>
+            </div>
+          ) : <Empty text="Os gastos por categoria aparecerão aqui."/>}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">
+          <div><h2>Próximos compromissos</h2><span>Contas recorrentes a vencer</span></div>
+          <CalendarDays size={18}/>
+        </div>
+        {nextBills.length ? nextBills.map(b=>
+          <div className="compact-row" key={b.id}>
+            <div className="date-badge">
+              <strong>{b.dueDate.getDate()}</strong>
+              <span>{b.dueDate.toLocaleDateString("pt-BR",{month:"short"}).replace(".","")}</span>
+            </div>
+            <div className="compact-copy">
+              <strong>{b.description}</strong>
+              <small>{b.category} · {b.owner}</small>
+            </div>
+            <b>{brl(b.amount)}</b>
+          </div>
+        ) : <Empty text="Nenhuma conta recorrente cadastrada."/>}
+      </div>
+
+      <div className="panel span2">
+        <div className="panel-title">
+          <div><h2>Últimos lançamentos</h2><span>Movimentações recentes do casal</span></div>
+          <ReceiptText size={18}/>
+        </div>
+        {latest.length ? latest.map(x=>
+          <div className="list-row premium-row" key={x.id}>
+            <div className={`tx-icon ${x.type==="income"?"in":"out"}`}>
+              {x.type==="income"?<TrendingUp size={17}/>:<TrendingDown size={17}/>}
+            </div>
+            <div className="tx-main">
+              <strong>{x.description}</strong>
+              <small>{x.category} · {x.owner} · {x.date}</small>
+            </div>
+            <b className={x.type==="income"?"green":"red"}>{x.type==="income"?"+":"-"} {brl(x.amount)}</b>
+          </div>
+        ) : <Empty text="Ainda não há lançamentos."/>}
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">
+          <div><h2>Contas bancárias</h2><span>Saldos disponíveis</span></div>
+          <Landmark size={18}/>
+        </div>
+        {accountSorted.length ? accountSorted.map(a=>
+          <div className="account-line" key={a.id}>
+            <div><strong>{a.bank}</strong><small>{a.name}</small></div>
+            <b>{brl(a.balance)}</b>
+          </div>
+        ) : <Empty text="Cadastre suas contas bancárias."/>}
       </div>
     </div>
   </Section>
