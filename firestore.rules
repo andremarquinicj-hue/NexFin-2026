@@ -1,0 +1,55 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function email() { return request.auth.token.email; }
+    function member(hid) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid));
+    }
+    function owner(hid) {
+      return member(hid) &&
+        get(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid)).data.role == "owner";
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if signedIn() && request.auth.uid == uid;
+      allow delete: if false;
+    }
+
+    match /invites/{inviteEmail} {
+      allow read: if signedIn() && email() == resource.data.email;
+      allow create, update, delete: if signedIn() &&
+        (
+          (request.resource.data.householdId is string && owner(request.resource.data.householdId)) ||
+          (resource.data.householdId is string && owner(resource.data.householdId))
+        );
+    }
+
+    match /households/{hid} {
+      allow create: if signedIn();
+      allow read, update: if member(hid);
+      allow delete: if owner(hid);
+
+      match /members/{uid} {
+        allow read: if member(hid);
+        allow create: if signedIn() && (
+          request.auth.uid == uid &&
+          (
+            owner(hid) ||
+            (
+              exists(/databases/$(database)/documents/invites/$(email())) &&
+              get(/databases/$(database)/documents/invites/$(email())).data.householdId == hid
+            )
+          )
+        );
+        allow update: if owner(hid) || (signedIn() && request.auth.uid == uid);
+        allow delete: if owner(hid);
+      }
+
+      match /{collectionName}/{docId} {
+        allow read, create, update, delete: if member(hid);
+      }
+    }
+  }
+}
