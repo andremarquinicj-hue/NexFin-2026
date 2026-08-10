@@ -1,4 +1,5 @@
 "use client";
+
 import { useEffect, useState } from "react";
 import { User } from "firebase/auth";
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
@@ -7,38 +8,108 @@ import { db } from "@/lib/firebase";
 export function useHousehold(user: User | null) {
   const [householdId, setHouseholdId] = useState("");
   const [ready, setReady] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!user) { setHouseholdId(""); setReady(true); return; }
-    (async () => {
-      const uref = doc(db, "users", user.uid);
-      const us = await getDoc(uref);
-      if (us.exists() && us.data().householdId) {
-        setHouseholdId(us.data().householdId); setReady(true); return;
+    let cancelled = false;
+
+    async function prepare() {
+      setReady(false);
+      setError("");
+
+      if (!user) {
+        if (!cancelled) {
+          setHouseholdId("");
+          setReady(true);
+        }
+        return;
       }
 
-      if (user.email) {
-        const invite = await getDoc(doc(db, "invites", user.email.toLowerCase()));
-        if (invite.exists()) {
-          const hid = invite.data().householdId as string;
-          await setDoc(doc(db, "households", hid, "members", user.uid), {
-            uid: user.uid, email: user.email, name: user.displayName || user.email.split("@")[0],
-            role: "member", joinedAt: serverTimestamp()
-          });
-          await setDoc(uref, { email: user.email, householdId: hid, displayName: user.displayName || "", updatedAt: serverTimestamp() }, { merge: true });
-          setHouseholdId(hid); setReady(true); return;
+      try {
+        const userRef = doc(db, "users", user.uid);
+        const userSnap = await getDoc(userRef);
+
+        // Usuário já pertence a uma família.
+        if (userSnap.exists() && userSnap.data().householdId) {
+          if (!cancelled) {
+            setHouseholdId(userSnap.data().householdId as string);
+            setReady(true);
+          }
+          return;
+        }
+
+        // Verifica se existe convite para esse e-mail.
+        if (user.email) {
+          const email = user.email.toLowerCase();
+          const inviteRef = doc(db, "invites", email);
+          const inviteSnap = await getDoc(inviteRef);
+
+          if (inviteSnap.exists()) {
+            const hid = inviteSnap.data().householdId as string;
+
+            await setDoc(doc(db, "households", hid, "members", user.uid), {
+              uid: user.uid,
+              email,
+              name: user.displayName || email.split("@")[0],
+              role: "member",
+              joinedAt: serverTimestamp()
+            });
+
+            await setDoc(userRef, {
+              email,
+              householdId: hid,
+              displayName: user.displayName || "",
+              updatedAt: serverTimestamp()
+            }, { merge: true });
+
+            if (!cancelled) {
+              setHouseholdId(hid);
+              setReady(true);
+            }
+            return;
+          }
+        }
+
+        // Primeiro acesso: cria a família e o usuário administrador.
+        const hid = `home_${user.uid}`;
+
+        await setDoc(doc(db, "households", hid), {
+          name: "NexFin Casal",
+          ownerUid: user.uid,
+          createdAt: serverTimestamp()
+        });
+
+        await setDoc(doc(db, "households", hid, "members", user.uid), {
+          uid: user.uid,
+          email: user.email || "",
+          name: user.displayName || (user.email ? user.email.split("@")[0] : "Administrador"),
+          role: "owner",
+          joinedAt: serverTimestamp()
+        });
+
+        await setDoc(userRef, {
+          email: user.email || "",
+          householdId: hid,
+          displayName: user.displayName || "",
+          createdAt: serverTimestamp()
+        }, { merge: true });
+
+        if (!cancelled) {
+          setHouseholdId(hid);
+          setReady(true);
+        }
+      } catch (err: any) {
+        console.error("NexFin - erro ao preparar família:", err);
+        if (!cancelled) {
+          setError(err?.message || "Não foi possível preparar sua família.");
+          setReady(true);
         }
       }
+    }
 
-      const hid = `home_${user.uid}`;
-      await setDoc(doc(db, "households", hid), { name: "NexFin Casal", createdAt: serverTimestamp(), ownerUid: user.uid });
-      await setDoc(doc(db, "households", hid, "members", user.uid), {
-        uid: user.uid, email: user.email || "", name: user.displayName || "Administrador", role: "owner", joinedAt: serverTimestamp()
-      });
-      await setDoc(uref, { email: user.email || "", householdId: hid, displayName: user.displayName || "", createdAt: serverTimestamp() }, { merge: true });
-      setHouseholdId(hid); setReady(true);
-    })().catch(() => setReady(true));
+    prepare();
+    return () => { cancelled = true; };
   }, [user]);
 
-  return { householdId, ready };
+  return { householdId, ready, error };
 }

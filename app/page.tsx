@@ -32,7 +32,7 @@ export default function Home() {
   const [user,setUser]=useState<User|null>(null), [authReady,setAuthReady]=useState(false);
   const [page,setPage]=useState<Page>("dashboard"),[mobile,setMobile]=useState(false);
   useEffect(()=>onAuthStateChanged(auth,u=>{setUser(u);setAuthReady(true)}),[]);
-  const {householdId,ready}=useHousehold(user);
+  const {householdId,ready,error}=useHousehold(user);
   const tx=useCollection<Transaction>(householdId,"transactions");
   const accounts=useCollection<Account>(householdId,"accounts");
   const cards=useCollection<Card>(householdId,"cards");
@@ -45,7 +45,9 @@ export default function Home() {
 
   if(!authReady) return <div className="loading">NexFin</div>;
   if(!user) return <AuthScreen/>;
-  if(!ready || !householdId) return <div className="loading">Preparando sua família...</div>;
+  if(!ready) return <div className="loading">Preparando sua família...</div>;
+  if(error) return <div className="loading-error"><div><h2>Não foi possível preparar sua família</h2><p>{error}</p><button className="primary" onClick={()=>window.location.reload()}>Tentar novamente</button><button className="secondary" style={{marginLeft:8}} onClick={()=>signOut(auth)}>Sair</button></div></div>;
+  if(!householdId) return <div className="loading">Preparando sua família...</div>;
 
   const content = {
     dashboard:<Dashboard hid={householdId} tx={tx} accounts={accounts} cards={cards} salaries={salaries} recurring={recurring} installments={installments} goals={goals} budgets={budgets}/>,

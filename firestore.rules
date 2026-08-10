@@ -1,15 +1,29 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function email() { return request.auth.token.email; }
-    function member(hid) {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userEmail() {
+      return request.auth.token.email;
+    }
+
+    function isMember(hid) {
       return signedIn() &&
         exists(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid));
     }
-    function owner(hid) {
-      return member(hid) &&
+
+    function isOwner(hid) {
+      return isMember(hid) &&
         get(/databases/$(database)/documents/households/$(hid)/members/$(request.auth.uid)).data.role == "owner";
+    }
+
+    function isHouseholdCreator(hid) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/households/$(hid)) &&
+        get(/databases/$(database)/documents/households/$(hid)).data.ownerUid == request.auth.uid;
     }
 
     match /users/{uid} {
@@ -18,37 +32,52 @@ service cloud.firestore {
     }
 
     match /invites/{inviteEmail} {
-      allow read: if signedIn() && email() == resource.data.email;
-      allow create, update, delete: if signedIn() &&
-        (
-          (request.resource.data.householdId is string && owner(request.resource.data.householdId)) ||
-          (resource.data.householdId is string && owner(resource.data.householdId))
-        );
+      // Permite ao próprio e-mail consultar se existe convite,
+      // inclusive quando o documento ainda não existe.
+      allow get: if signedIn() && userEmail() == inviteEmail;
+
+      // Listagem não é necessária pelo app.
+      allow list: if false;
+
+      allow create: if signedIn()
+        && request.resource.data.householdId is string
+        && isOwner(request.resource.data.householdId);
+
+      allow update, delete: if signedIn()
+        && resource.data.householdId is string
+        && isOwner(resource.data.householdId);
     }
 
     match /households/{hid} {
-      allow create: if signedIn();
-      allow read, update: if member(hid);
-      allow delete: if owner(hid);
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid;
+
+      allow read, update: if isMember(hid) || isHouseholdCreator(hid);
+      allow delete: if isOwner(hid);
 
       match /members/{uid} {
-        allow read: if member(hid);
-        allow create: if signedIn() && (
-          request.auth.uid == uid &&
-          (
-            owner(hid) ||
+        allow read: if isMember(hid) || isHouseholdCreator(hid);
+
+        // Bootstrap do primeiro dono:
+        // o criador do household pode criar seu próprio documento de membro.
+        // Membro convidado também pode criar o próprio documento.
+        allow create: if signedIn()
+          && request.auth.uid == uid
+          && (
+            isHouseholdCreator(hid)
+            ||
             (
-              exists(/databases/$(database)/documents/invites/$(email())) &&
-              get(/databases/$(database)/documents/invites/$(email())).data.householdId == hid
+              exists(/databases/$(database)/documents/invites/$(userEmail()))
+              && get(/databases/$(database)/documents/invites/$(userEmail())).data.householdId == hid
             )
-          )
-        );
-        allow update: if owner(hid) || (signedIn() && request.auth.uid == uid);
-        allow delete: if owner(hid);
+          );
+
+        allow update: if isOwner(hid) || (signedIn() && request.auth.uid == uid);
+        allow delete: if isOwner(hid);
       }
 
       match /{collectionName}/{docId} {
-        allow read, create, update, delete: if member(hid);
+        allow read, create, update, delete: if isMember(hid);
       }
     }
   }
